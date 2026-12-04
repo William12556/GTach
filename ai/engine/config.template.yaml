@@ -126,3 +126,8 @@ context:
     "mistralai_Devstral-Small-2-24B-Instruct-2512-MLX-8Bit": 262144   # vendor-validated; overrides unvalidated live 393216 RoPE ceiling
     "Magistral-Small-2509-MLX-8bit": 40960   # vendor-recommended effective window; overrides 131072 native max (accuracy degrades past 40k)
     "Magistral-Small-2509-MLX-6bit": 40960   # retained: 6-bit remains a valid reviewer selection
+
+# Web GUI, started with ai/webui/start (change-12dc7ae4, design-7d400678 §9.2).
+# webui:
+#   port: 8731
+#   python: "~/.venvs/ael/bin/python"   # optional; else AIGO_PYTHON or python3

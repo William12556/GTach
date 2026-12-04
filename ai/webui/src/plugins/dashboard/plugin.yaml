@@ -1,0 +1,6 @@
+# Dashboard (design-7d400678 §5.2, §14.0; requirements FR-08, read-only part; change-1577d969)
+id: dashboard
+label: Dashboard
+order: 10
+screen: screen.js
+routes: routes.py

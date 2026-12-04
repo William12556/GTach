@@ -26,16 +26,22 @@ import sys
 import uuid
 from pathlib import Path
 
-import yaml
 from mcp.server.fastmcp import FastMCP
+
+# change-12dc7ae4: the state folder rule lives in ai/core/src/paths.py
+sys.path.insert(1, os.path.normpath(os.path.join(
+    os.path.dirname(os.path.abspath(__file__)), "..", "..", "core", "src")))
+import paths  # noqa: E402
+import engine_control  # noqa: E402  # change-1577d969: shared read-only status helpers
 
 mcp = FastMCP("engine-mcp")
 
 # Paths relative to project_dir (framework convention)
 _ORCHESTRATOR_REL = "ai/engine/src/orchestrator.py"
 _CONFIG_REL       = "ai/config.yaml"
-_STATE_REL        = "ai/state"          # default; loop.state_dir in ai/config.yaml overrides (L-01)
-_STAGES_REL       = "ai/engine/src/stages.py"
+# change-3ea20c48: stages.py lives in ai/core/src/; the old path is a fallback
+# for projects not propagated since the move.
+_STAGES_RELS      = ("ai/core/src/stages.py", "ai/engine/src/stages.py")
 _WORKSPACE_REL    = "ai/workspace"
 _RUN_RECORD       = "mcp-run.json"
 _PROMPT_NAME      = re.compile(r"prompt-[0-9a-f]{8}-.+\.md")  # fullmatch (change-82dbf16a F2-01)
@@ -45,21 +51,8 @@ _TRACKED_MODES    = ("loop", "worker")
 # keyed by project root, so a finished child is reaped before the liveness probe.
 _PROCS: dict[str, subprocess.Popen] = {}
 
-# State files reported by engine_status
-_STATE_FILES = [
-    "task.md",
-    "iteration.txt",
-    "work-summary.txt",
-    "work-complete.txt",
-    "review-result.txt",
-    "review-feedback.txt",
-    ".complete",
-    ".timeout",
-    "BLOCKED.md",
-    "awaiting-approval.md",
-    "context-budget.md",
-    _RUN_RECORD,
-]
+# change-1577d969: the state files reported by engine_status are
+# engine_control.STATE_FILES (ai/core/src/engine_control.py); _STATE_REL removed.
 
 
 def _validate_project(project_dir: str) -> tuple[Path, Path, Path, Path]:
@@ -84,13 +77,11 @@ def _validate_project(project_dir: str) -> tuple[Path, Path, Path, Path]:
 
 
 def _state_dir_from_config(config: Path) -> str:
-    """loop.state_dir from ai/config.yaml, else ai/state (change-793992ae, L-01)."""
-    try:
-        data = yaml.safe_load(config.read_text()) or {}
-        value = (data.get("loop") or {}).get("state_dir")
-    except Exception:
-        value = None
-    return str(value) if isinstance(value, str) and value.strip() else _STATE_REL
+    """loop.state_dir from ai/config.yaml, else ai/state (change-793992ae, L-01).
+
+    change-12dc7ae4: delegates to the shared rule in ai/core/src/paths.py.
+    """
+    return paths.state_dir_rel(config)
 
 
 def _tracked_task_error(root: Path, task: str) -> str | None:
@@ -112,15 +103,28 @@ def _tracked_task_error(root: Path, task: str) -> str | None:
     return None
 
 
+def _stages_py(root: Path) -> Path | None:
+    """
+    change-3ea20c48: the project's stages.py, ai/core/src/ first, then
+    ai/engine/src/ (fallback for projects not propagated since the move);
+    None when neither is a file.
+    """
+    for rel in _STAGES_RELS:
+        candidate = root / rel
+        if candidate.is_file():
+            return candidate
+    return None
+
+
 def _task_document_error(root: Path, task: str) -> str | None:
     """
     change-82dbf16a iteration 2 (audit F-02): the task must be an active
     evidence document of the stage before the loop stage, as the project's own
     stages.py decides (the same rule as the engine's pre-run check).
     """
-    stages_py = root / _STAGES_REL
-    if not stages_py.is_file():
-        return f"stages.py not found: {stages_py}"
+    stages_py = _stages_py(root)  # change-3ea20c48
+    if stages_py is None:
+        return f"stages.py not found: {root / _STAGES_RELS[0]}"
     path = Path(task).expanduser()
     if not path.is_absolute():
         path = root / path
@@ -255,11 +259,11 @@ def engine_status(project_dir: str) -> str:
     if record.get("pid"):
         pid_alive = _pid_alive(record["pid"], str(root))
 
-    present = [f for f in _STATE_FILES if (state_dir / f).exists()]
-    # change-82dbf16a iteration 5 (audit F4-01): only a regular file counts.
-    _complete = state_dir / ".complete"
-    shipped  = _complete.is_file() and not _complete.is_symlink()
-    blocked  = (state_dir / "BLOCKED.md").exists()
+    # change-1577d969: shared helpers in ai/core/src/engine_control.py; only a
+    # regular .complete counts (change-82dbf16a iteration 5, audit F4-01).
+    present = engine_control.present_state_files(state_dir)
+    shipped = engine_control.shipped(state_dir)
+    blocked = engine_control.blocked(state_dir)
 
     return json.dumps({
         **record,
@@ -316,8 +320,9 @@ def work_status(project_dir: str) -> str:
     """
     Report the stage of every work item in a project (read-only).
 
-    Runs the project's own ai/engine/src/stages.py, so the project's engine
-    and governance model manifest apply.
+    Runs the project's own ai/core/src/stages.py, or ai/engine/src/stages.py
+    in a project not propagated since the move (change-3ea20c48), so the
+    project's engine and governance model manifest apply.
 
     Args:
         project_dir: Absolute path to the downstream project root.
@@ -330,9 +335,9 @@ def work_status(project_dir: str) -> str:
         root, _, _, _ = _validate_project(project_dir)
     except ValueError as exc:
         return json.dumps({"error": str(exc)})
-    stages_py = root / _STAGES_REL
-    if not stages_py.is_file():
-        return json.dumps({"error": f"stages.py not found: {stages_py}"})
+    stages_py = _stages_py(root)  # change-3ea20c48
+    if stages_py is None:
+        return json.dumps({"error": f"stages.py not found: {root / _STAGES_RELS[0]}"})
     result = subprocess.run([sys.executable, str(stages_py), "--json"], cwd=str(root),
                             capture_output=True, text=True, timeout=60)
     if result.returncode != 0:

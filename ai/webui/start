@@ -1,0 +1,39 @@
+#!/usr/bin/env bash
+# AI-G&O web GUI start command (design-7d400678 §3.1, FR-02-01; change-12dc7ae4).
+# Usage: ai/webui/start [--no-browser]
+# Interpreter: $AIGO_PYTHON if set; else webui.python in ai/config.yaml
+# (a leading ~/ is expanded); else python3. Works from any directory.
+# bash 3.2 compatible.
+set -eu
+
+webui_dir=$(cd "$(dirname "$0")" && pwd)
+root=$(cd "$webui_dir/../.." && pwd)
+config="$root/ai/config.yaml"
+
+PY="${AIGO_PYTHON:-}"
+if [ -z "$PY" ] && [ -f "$config" ]; then
+  # webui.python: the 'python:' key directly inside the top-level 'webui:' block
+  PY=$(awk -v q="'" '
+    /^[[:space:]]*(#.*)?$/ { next }
+    /^[^[:space:]]/ { inb = ($0 ~ /^webui:[[:space:]]*(#.*)?$/); ind = -1; next }
+    inb {
+      match($0, /^[[:space:]]*/); n = RLENGTH
+      if (ind < 0) ind = n
+      if (n != ind) next
+      line = substr($0, n + 1)
+      if (line !~ /^python:/) next
+      v = substr(line, 8); sub(/^[[:space:]]+/, "", v)
+      c = substr(v, 1, 1)
+      if (c == "\"" || c == q) { v = substr(v, 2); i = index(v, c); if (i > 0) v = substr(v, 1, i - 1) }
+      else { sub(/[[:space:]]+#.*$/, "", v); sub(/[[:space:]]+$/, "", v) }
+      print v; exit
+    }' "$config")
+  case "$PY" in
+    "~/"*) PY="$HOME/${PY#"~/"}" ;;
+  esac
+fi
+if [ -z "$PY" ]; then
+  PY=python3
+fi
+
+exec "$PY" "$root/ai/webui/src/server.py" "$@"

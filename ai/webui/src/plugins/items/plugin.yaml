@@ -1,0 +1,6 @@
+# Work items (design-7d400678 §5.2, §7.1; requirements FR-06-02 to FR-06-04; change-1577d969)
+id: items
+label: Work items
+order: 20
+screen: screen.js
+routes: routes.py

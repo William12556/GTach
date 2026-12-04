@@ -134,7 +134,7 @@ Reference template: `ai/engine/config.template.yaml`. Operations guide: `ai/engi
 
 ## 5.0 Tool-Calling Behaviour
 
-The Mistral API returns native structured `tool_calls` on the chat completions endpoint. The `openai_compatible` provider (`ai/engine/src/providers.py`) consumes these directly; the Mistral-format text parser (`ai/engine/src/parser.py`) remains as a fallback when no structured calls are returned. The orchestrator owns the tool dispatch loop and dispatches via the Python MCP SDK.
+The Mistral API returns native structured `tool_calls` on the chat completions endpoint. The `openai_compatible` provider (`ai/core/src/providers.py`) consumes these directly; the Mistral-format text parser (`ai/core/src/parser.py`) remains as a fallback when no structured calls are returned. The orchestrator owns the tool dispatch loop and dispatches via the Python MCP SDK.
 
 Reviewer verdict parsing (leading `SHIP` / `REVISE` token) and tool calling in both roles were verified live for `mistral-medium-2604` on 2026-10-01: 16 tool calls without error, reviewer SHIP after one cycle (`dev/reports/report-14e05e35-live-verification.md` §5.0).
 
@@ -219,6 +219,7 @@ The API key is not stored in `ai/config.yaml` or any tracked file.
 | 1.2 | 2026-10-14 | §4.0: engine reads the key from the Keychain (`api_key_keychain`, change-7d953510); service name corrected to `ai-go-mistral`; per-run override kept. §5.0: reviewer verdict and tool calling verified (report-14e05e35 §5.0). §6.0: key prerequisite |
 | 1.3 | 2026-10-14 | §4.0: Keychain search list wording (audit-7d953510 L-02); model id check passes the header on stdin, not in argv (L-07) |
 | 1.4 | 2026-11-03 | Internal links changed from Obsidian anchor syntax to GitHub heading anchors; Table of Contents formatted as a bulleted list |
+| 1.5 | 2026-12-03 | §5.0: provider and parser paths moved to `ai/core/src/` (change-3ea20c48) |
 
 ---
 

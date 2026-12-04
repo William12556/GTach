@@ -9,6 +9,10 @@ Checks (require a complete workspace; multi-document):
   5. Lifecycle placement       (P00.14)
   6. Prompt self-containment   (P13.2)
 
+change-8df7d823: documents in closed/ are immutable (P00.14.6) and are not
+checked; they stay loaded as reference targets, and a finding about a pair
+of documents is reported only when an active document is involved.
+
 Usage:
     python protocol_checker.py <workspace_dir>
     python -m pytest tests/engine/test_protocol_checker.py -v
@@ -167,6 +171,23 @@ def load_workspace(workspace_dir: str) -> tuple[list[WorkspaceDoc], list[Finding
     return docs, warnings
 
 
+# ── Pair finding attribution (change-8df7d823) ────────────────────────────────
+
+def _attribute(primary: WorkspaceDoc, other: WorkspaceDoc) -> str | None:
+    """Return the path a finding about a pair of documents is reported on.
+
+    change-8df7d823: the document the finding names today when that
+    document is active, else the other document of the pair when that is
+    active, else None — a finding whose documents are all closed is dropped,
+    because a closed document is immutable (P00.14.6).
+    """
+    if not primary.in_closed:
+        return primary.path
+    if not other.in_closed:
+        return other.path
+    return None
+
+
 # ── Check 1: UUID chain integrity (P13.2) ───────────────────────────────
 
 def check_uuid_chain(docs: list[WorkspaceDoc]) -> list[Finding]:
@@ -175,10 +196,15 @@ def check_uuid_chain(docs: list[WorkspaceDoc]) -> list[Finding]:
     referenced document's UUID suffix matches the source document's UUID suffix.
 
     All documents in a workflow chain must share the same 8-char UUID.
+
+    change-8df7d823: reported only for an active source document.
     """
     findings: list[Finding] = []
 
     for doc in docs:
+        # change-8df7d823: a closed source document is not checked
+        if doc.in_closed:
+            continue
         if doc.schema_type not in _COUPLING_PAIRS:
             continue
         ref_field, _ = _COUPLING_PAIRS[doc.schema_type]
@@ -207,6 +233,11 @@ def check_bidirectional(docs: list[WorkspaceDoc]) -> list[Finding]:
 
     Back-reference fields that are optional (prompt→test, prompt→change)
     produce warnings rather than errors when absent.
+
+    change-8df7d823: pairs are computed over all loaded documents, closed
+    ones included; a finding is reported on the target document when that
+    is active, else on the active source document, and dropped when both
+    are closed. Severity and message text are unchanged.
     """
     findings: list[Finding] = []
     by_id = {d.doc_id: d for d in docs}
@@ -228,13 +259,18 @@ def check_bidirectional(docs: list[WorkspaceDoc]) -> list[Finding]:
             # Already reported by linter coupling check; skip here
             continue
 
+        # change-8df7d823: reported on an active document of the pair
+        report_path = _attribute(target, doc)
+        if report_path is None:
+            continue
+
         back_val = _get(target.data, back_field)
         if not back_val:
             sev = "ERROR" if doc.schema_type in MANDATORY_BACK else "WARN"
-            findings.append(Finding(sev, target.path, "bidirectional",
+            findings.append(Finding(sev, report_path, "bidirectional",
                 f"missing back-reference '{back_field}' → '{doc.doc_id}'"))
         elif back_val != doc.doc_id:
-            findings.append(Finding("ERROR", target.path, "bidirectional",
+            findings.append(Finding("ERROR", report_path, "bidirectional",
                 f"back-reference '{back_field}' = '{back_val}' "
                 f"does not match source '{doc.doc_id}'"))
 
@@ -247,10 +283,15 @@ def check_one_to_one(docs: list[WorkspaceDoc]) -> list[Finding]:
     """
     No two change documents may reference the same issue UUID.
     No two prompt documents may reference the same change UUID.
+
+    change-8df7d823: owners are collected over all loaded documents, closed
+    ones included; the finding is reported on the first active owner in
+    owner order, and dropped when every owner is closed. The message, which
+    lists all owners, is unchanged.
     """
     findings: list[Finding] = []
 
-    ref_owners: dict[str, list[str]] = {}
+    ref_owners: dict[str, list[WorkspaceDoc]] = {}
 
     for doc in docs:
         if doc.schema_type not in _COUPLING_PAIRS:
@@ -262,12 +303,17 @@ def check_one_to_one(docs: list[WorkspaceDoc]) -> list[Finding]:
             continue
         # Key = (schema_type, ref_val) — track per coupling type
         key = f"{doc.schema_type}:{ref_val}"
-        ref_owners.setdefault(key, []).append(doc.path)
+        ref_owners.setdefault(key, []).append(doc)
 
-    for key, owners in ref_owners.items():
-        if len(owners) > 1:
+    for key, owner_docs in ref_owners.items():
+        if len(owner_docs) > 1:
             schema_type, ref_val = key.split(":", 1)
-            findings.append(Finding("ERROR", owners[0], "one_to_one",
+            # change-8df7d823: first active owner; all closed → dropped
+            active = next((d for d in owner_docs if not d.in_closed), None)
+            if active is None:
+                continue
+            owners = [d.path for d in owner_docs]
+            findings.append(Finding("ERROR", active.path, "one_to_one",
                 f"'{ref_val}' referenced by {len(owners)} {schema_type} documents "
                 f"(one-to-one violated): {owners}"))
 
@@ -282,6 +328,11 @@ def check_status_consistency(docs: list[WorkspaceDoc]) -> list[Finding]:
       - issue 'resolved' requires coupled change 'implemented' or 'verified'
       - issue 'closed'   requires coupled change 'verified'
       - change 'implemented' or 'verified' requires issue 'resolved' or 'closed'
+
+    change-8df7d823: pairs are computed over all loaded documents, closed
+    ones included; each finding is reported on the document it names today
+    when that is active, else on the other document of the pair when that
+    is active, and dropped when both are closed. Messages are unchanged.
     """
     findings: list[Finding] = []
     by_id = {d.doc_id: d for d in docs}
@@ -307,23 +358,30 @@ def check_status_consistency(docs: list[WorkspaceDoc]) -> list[Finding]:
         if issue_status is not None and not isinstance(issue_status, str):
             continue
 
+        # change-8df7d823: the two rules below name the issue, the third the
+        # change; each falls back to the other document when its own is closed
+        on_issue  = _attribute(issue_doc, doc)
+        on_change = _attribute(doc, issue_doc)
+
         # Rule: resolved issue → change must be implemented/verified
-        if issue_status == "resolved" and change_status not in (
-                "implemented", "verified", None):
-            findings.append(Finding("ERROR", issue_doc.path, "status_consistency",
+        if (on_issue is not None and issue_status == "resolved"
+                and change_status not in ("implemented", "verified", None)):
+            findings.append(Finding("ERROR", on_issue, "status_consistency",
                 f"issue is 'resolved' but coupled change '{doc.doc_id}' "
                 f"has status '{change_status}' (expected 'implemented' or 'verified')"))
 
         # Rule: closed issue → change must be verified
-        if issue_status == "closed" and change_status != "verified":
-            findings.append(Finding("ERROR", issue_doc.path, "status_consistency",
+        if (on_issue is not None and issue_status == "closed"
+                and change_status != "verified"):
+            findings.append(Finding("ERROR", on_issue, "status_consistency",
                 f"issue is 'closed' but coupled change '{doc.doc_id}' "
                 f"has status '{change_status}' (expected 'verified')"))
 
         # Rule: change implemented/verified → issue must be resolved/closed
-        if change_status in ("implemented", "verified") and issue_status not in (
-                "resolved", "closed", None):
-            findings.append(Finding("ERROR", doc.path, "status_consistency",
+        if (on_change is not None
+                and change_status in ("implemented", "verified")
+                and issue_status not in ("resolved", "closed", None)):
+            findings.append(Finding("ERROR", on_change, "status_consistency",
                 f"change is '{change_status}' but coupled issue '{issue_ref}' "
                 f"has status '{issue_status}' (expected 'resolved' or 'closed')"))
 
@@ -334,12 +392,20 @@ def check_status_consistency(docs: list[WorkspaceDoc]) -> list[Finding]:
 
 def check_lifecycle_placement(docs: list[WorkspaceDoc]) -> list[Finding]:
     """
-    Documents in closed/ subdirectories must carry terminal status values.
     Documents outside closed/ must not carry terminal status values.
+
+    change-8df7d823: only active documents are checked. The former rule
+    that a document in closed/ must carry a terminal status is gone — a
+    closed document is immutable (P00.14.6), so the finding could not be
+    acted on; moving a document to closed/ remains a human-accepted step
+    (P00.14).
     """
     findings: list[Finding] = []
 
     for doc in docs:
+        # change-8df7d823: closed documents are not checked
+        if doc.in_closed:
+            continue
         status_field = _STATUS_FIELD.get(doc.schema_type)
         if not status_field:
             continue
@@ -350,12 +416,7 @@ def check_lifecycle_placement(docs: list[WorkspaceDoc]) -> list[Finding]:
         if status is not None and not isinstance(status, str):
             continue
 
-        if doc.in_closed and status not in terminal:
-            findings.append(Finding("ERROR", doc.path, "lifecycle",
-                f"document in closed/ has non-terminal status '{status}' "
-                f"(expected one of {sorted(terminal)})"))
-
-        if not doc.in_closed and status in terminal:
+        if status in terminal:
             findings.append(Finding("WARN", doc.path, "lifecycle",
                 f"document outside closed/ has terminal status '{status}' "
                 f"— should be moved to closed/"))
@@ -372,33 +433,32 @@ def check_prompt_self_contained(docs: list[WorkspaceDoc]) -> list[Finding]:
       - design.components must contain at least one entry
       - deliverable.files must contain at least one entry
 
-    change-e4428fd5 (operator decision 2026-11-07): for a prompt in a
-    closed/ directory the findings are WARN and end with ' (closed record)'.
+    change-8df7d823: only active prompts are checked, so the closed-record
+    downgrade of change-e4428fd5 (WARN ending ' (closed record)') is gone.
     """
     findings: list[Finding] = []
 
     for doc in docs:
+        # change-8df7d823: a closed prompt is not checked
+        if doc.in_closed:
+            continue
         if doc.schema_type != "prompt":  # change-e4428fd5: class word
             continue
 
-        sev    = "WARN" if doc.in_closed else "ERROR"
-        suffix = " (closed record)" if doc.in_closed else ""
-
         spec_desc = _get(doc.data, "specification.description")
         if not spec_desc or not str(spec_desc).strip():
-            findings.append(Finding(sev, doc.path, "prompt_self_contained",
-                "specification.description is empty — prompt is not self-contained"
-                + suffix))
+            findings.append(Finding("ERROR", doc.path, "prompt_self_contained",
+                "specification.description is empty — prompt is not self-contained"))
 
         components = _get(doc.data, "design.components")
         if not components or not isinstance(components, list) or len(components) == 0:
-            findings.append(Finding(sev, doc.path, "prompt_self_contained",
-                "design.components is empty — prompt is not self-contained" + suffix))
+            findings.append(Finding("ERROR", doc.path, "prompt_self_contained",
+                "design.components is empty — prompt is not self-contained"))
 
         files = _get(doc.data, "deliverable.files")
         if not files or not isinstance(files, list) or len(files) == 0:
-            findings.append(Finding(sev, doc.path, "prompt_self_contained",
-                "deliverable.files is empty — no output target specified" + suffix))
+            findings.append(Finding("ERROR", doc.path, "prompt_self_contained",
+                "deliverable.files is empty — no output target specified"))
 
     return findings
 
@@ -406,7 +466,11 @@ def check_prompt_self_contained(docs: list[WorkspaceDoc]) -> list[Finding]:
 # ── Runner ────────────────────────────────────────────────────────────────────
 
 def run(workspace_dir: str) -> list[Finding]:
-    """Load workspace and run all protocol checks. Returns all findings."""
+    """Load workspace and run all protocol checks. Returns all findings.
+
+    change-8df7d823: closed documents are loaded and available to every
+    lookup by id, but no finding is reported on one.
+    """
     docs, load_warnings = load_workspace(workspace_dir)
     findings = list(load_warnings)
 

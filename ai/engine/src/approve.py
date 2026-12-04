@@ -25,6 +25,9 @@ import sys
 import tempfile
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+# change-3ea20c48: shared modules moved to ai/core/src/
+sys.path.insert(1, os.path.normpath(os.path.join(
+    os.path.dirname(os.path.abspath(__file__)), "..", "..", "core", "src")))
 import stages as ST  # noqa: E402
 from manifest import ManifestError, load_manifest, locate_manifest  # noqa: E402
 

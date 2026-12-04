@@ -59,6 +59,9 @@ PROJECT_ROOT: str = os.getcwd()
 from typing import Any, Callable
 
 sys.path.insert(0, os.path.dirname(__file__))
+# change-3ea20c48: shared modules moved to ai/core/src/
+sys.path.insert(1, os.path.normpath(os.path.join(
+    os.path.dirname(os.path.abspath(__file__)), "..", "..", "core", "src")))
 from mcp_client import MCPClient
 from providers import (ConfigError, ProviderError, as_provider, build_role_bindings,
                        query_omlx_context_window as _query_omlx_context_window,

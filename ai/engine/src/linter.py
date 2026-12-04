@@ -8,6 +8,9 @@ Checks:
   4. UUID coupling integrity  (P04.2, P03.7, P15.12, P13.2)
   5. Internal link targets    (P12.9; GitHub heading anchors)
 
+change-8df7d823: documents in closed/ are immutable (P00.14.6) and are not
+checked; they remain indexed as reference targets of active documents.
+
 Usage:
     python linter.py <workspace_dir>
     python -m pytest tests/engine/test_linter.py -v
@@ -348,10 +351,14 @@ def check_yaml(path: str, content: str,
 
     change-9377f9b9: the location path is path relative to workspace_dir
     when workspace_dir is given, else path. A first YAML block that does
-    not parse gives 'YAML block does not parse: <problem>', ERROR, or WARN
-    ending ' (closed record)' when a component of the location path is
-    'closed' (audit-e4428fd5 F-01, F-02). resolve_class receives the
-    location path (report-e4428fd5 §8.6 item 2).
+    not parse gives ERROR 'YAML block does not parse: <problem>'
+    (audit-e4428fd5 F-01, F-02). resolve_class receives the location path
+    (report-e4428fd5 §8.6 item 2).
+
+    change-8df7d823: the closed-record downgrade is gone — run does not
+    call this check for a document in closed/, so every document reaching
+    it is active. workspace_dir is still needed for the location path
+    resolve_class receives.
     """
     findings = []
     # change-9377f9b9 (report-e4428fd5 §8.6 item 2): workspace-relative path
@@ -359,12 +366,11 @@ def check_yaml(path: str, content: str,
                 if workspace_dir is not None else path)
     data, problem = _parse_yaml_block(content)
     # change-9377f9b9 (audit-e4428fd5 F-01, F-02): report a parse problem
+    # change-8df7d823: ERROR unconditionally (closed documents are not checked)
     if problem is not None:
-        in_closed = "closed" in re.split(r"[\\/]", loc_path)
         findings.append(Finding(
-            "WARN" if in_closed else "ERROR", path, "yaml",
-            f"YAML block does not parse: {problem}"
-            + (" (closed record)" if in_closed else "")))
+            "ERROR", path, "yaml",
+            f"YAML block does not parse: {problem}"))
         return findings, None, None
     if data is None:
         return findings, None, None
@@ -517,10 +523,26 @@ def check_links(path: str, content: str, workspace_dir: str) -> list[Finding]:
 
 # ── Runner ────────────────────────────────────────────────────────────────────
 
+def _in_closed(path: str, workspace_dir: str) -> bool:
+    """Report whether path lies in a closed/ directory of the workspace.
+
+    change-8df7d823 (change-9377f9b9): a component of the path relative to
+    workspace_dir is exactly 'closed', so a directory named closed above
+    the workspace is ignored and a name merely containing 'closed' (e.g.
+    closed_old) does not count.
+    """
+    return "closed" in re.split(r"[\\/]",
+                                os.path.relpath(path, workspace_dir))
+
+
 def run(workspace_dir: str) -> list[Finding]:
     """
     Walk workspace_dir, run all checks, return findings.
     Two-pass: first pass builds doc_index; second pass checks coupling.
+
+    change-8df7d823: a document in closed/ is immutable (P00.14.6), so no
+    check runs on it and it yields no finding; it is still indexed, by file
+    name and by a parsable id, as a reference target of active documents.
     """
     findings:  list[Finding] = []
     doc_index: dict[str, dict] = {}
@@ -532,19 +554,35 @@ def run(workspace_dir: str) -> list[Finding]:
                 continue
             path = os.path.join(root, fname)
             content = open(path, encoding="utf-8", errors="replace").read()
+            # change-8df7d823: closed documents are not checked
+            in_closed = _in_closed(path, workspace_dir)
 
-            findings.extend(check_naming(fname, path))
+            if not in_closed:
+                findings.extend(check_naming(fname, path))
 
             if not _is_governance_doc(fname):
                 continue
-
-            findings.extend(check_structure(path, content, fname))
 
             # change-51f1aef0: index by filename so prose-format documents
             # (no YAML id) resolve as coupling targets.
             _nm = NORMAL_RE.match(fname)
             if _nm:
                 doc_index.setdefault(f"{_nm.group(1)}-{_nm.group(2)}", {})
+
+            # change-8df7d823: for a closed document, index a parsable id as
+            # a reference target and run no check; not deferred for coupling.
+            if in_closed:
+                data = _extract_yaml(content)
+                if isinstance(data, dict):
+                    doc_class, _message = resolve_class(
+                        data, os.path.relpath(path, workspace_dir))
+                    if doc_class in _ID_FIELDS:
+                        id_val = _get(data, _ID_FIELDS[doc_class][0])
+                        if id_val:
+                            doc_index[str(id_val)] = data
+                continue
+
+            findings.extend(check_structure(path, content, fname))
             findings.extend(check_links(path, content, workspace_dir))
 
             # change-e4428fd5: doc_class is the class resolved by check_yaml;

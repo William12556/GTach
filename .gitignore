@@ -40,6 +40,7 @@ CLAUDE.local.md
 .claude/commands/
 .claude/settings.local.json
 ai/state/
+ai/chat/sessions/
 
 # other
 10000
@@ -58,3 +59,5 @@ project_information.md
 *.stl
 **/*.stl
 **/graphify-out
+**/knowledge
+

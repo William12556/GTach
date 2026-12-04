@@ -11,6 +11,7 @@ and stops the engine before any model call (FR-01-05, NFR-04).
 from __future__ import annotations
 
 import os
+import re
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -18,7 +19,9 @@ import yaml
 
 OWNERS = ("planner", "loop", "human")
 BUILT_IN_GATES = ("syntax", "reviewer")
-ENGINE_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
+# change-3ea20c48 (amendment 1): ai/ derived from ai/core/src/; ENGINE_DIR unchanged
+AI_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
+ENGINE_DIR = os.path.join(AI_DIR, "engine")
 
 
 class ManifestError(Exception):
@@ -36,6 +39,24 @@ class Stage:
 
 
 @dataclass
+class DocumentSpec:
+    """
+    Template metadata of one document kind (manifest documents:;
+    design-7d400678 §10.1, §14.0; change-b82c3087).
+    """
+    kind: str
+    template: str            # absolute path of the template file
+    root: str                # root key of the template's YAML block
+    folder: str              # workspace folder
+    prefix: str              # file-name prefix (governance P00.10)
+    generated: list[str]
+    fields: list[str]
+    groups: dict[str, list[str]]
+    approval_from: str | None
+    approval_to: str | None
+
+
+@dataclass
 class Manifest:
     path: str
     name: str
@@ -46,6 +67,8 @@ class Manifest:
     gates: dict[str, dict[str, Any]]
     stages: list[Stage]
     paths: dict[str, dict[str, Any]]
+    # change-b82c3087: template metadata; empty when the manifest has no documents:
+    documents: dict[str, DocumentSpec] = field(default_factory=dict)
 
     @property
     def model_dir(self) -> str:
@@ -114,6 +137,122 @@ def _str_list(path: str, data: dict, key: str, required: bool) -> list[str]:
     if not isinstance(value, list) or not all(isinstance(v, str) and v for v in value):
         raise _err(path, key, "must be a list of non-empty strings")
     return list(value)
+
+
+# --- documents: (change-b82c3087) ------------------------------------------
+# manifest.py imports no other module of ai/core/src/ (test_engine_mcp copies it
+# alone into an old layout), so the template's YAML block is read here.
+
+DOCUMENT_KEYS = ("template", "root", "folder", "prefix", "generated", "fields", "groups",
+                 "approval_status")
+_PREFIX = re.compile(r"^[a-z]+$")
+_TEMPLATE_HEADING = re.compile(r"^## Template[ \t]*$")
+
+
+def _template_block(path: str) -> dict | None:
+    """The first fenced yaml block after the '## Template' heading, parsed; None if absent or invalid."""
+    try:
+        with open(path, encoding="utf-8") as fh:
+            lines = fh.read().splitlines()
+    except (OSError, ValueError):
+        return None
+    start = next((i for i, line in enumerate(lines) if _TEMPLATE_HEADING.match(line)), None)
+    if start is None:
+        return None
+    i = start + 1
+    while i < len(lines):
+        if lines[i].strip() == "```yaml":
+            body: list[str] = []
+            i += 1
+            while i < len(lines) and lines[i].strip() != "```":
+                body.append(lines[i])
+                i += 1
+            try:
+                data = yaml.safe_load("\n".join(body) + "\n")
+            except Exception:  # noqa: BLE001 - any parse failure, RecursionError included
+                return None
+            return data if isinstance(data, dict) else None
+        i += 1
+    return None
+
+
+def _name_list(path: str, where: str, value: Any) -> list[str]:
+    if not isinstance(value, list) or not all(isinstance(v, str) and v for v in value):
+        raise _err(path, where, "must be a list of non-empty strings")
+    return list(value)
+
+
+def _load_documents(path: str, data: dict, folders: list[str]) -> dict[str, DocumentSpec]:
+    """Validate the documents: block against workspace_folders and each template (change-b82c3087)."""
+    if "documents" not in data:
+        return {}
+    raw = data["documents"]
+    if not isinstance(raw, dict):
+        raise _err(path, "documents", "must be a mapping of document kinds")
+    model_dir = os.path.dirname(path)
+    specs: dict[str, DocumentSpec] = {}
+    for kind, spec in raw.items():
+        base = f"documents.{kind}"
+        if not isinstance(spec, dict):
+            raise _err(path, base, "must be a mapping")
+        for key in DOCUMENT_KEYS:
+            if key not in spec:
+                raise _err(path, f"{base}.{key}", "required")
+
+        rel = spec["template"]
+        if not isinstance(rel, str) or not rel:
+            raise _err(path, f"{base}.template", "must be a non-empty string")
+        template = os.path.normpath(os.path.join(model_dir, rel))
+        if not os.path.isfile(template):
+            raise _err(path, f"{base}.template", f"'{rel}' not found")
+        block = _template_block(template)
+        if block is None:
+            raise _err(path, f"{base}.template",
+                       f"'{rel}' has no valid yaml block after the '## Template' heading")
+
+        root = spec["root"]
+        if not isinstance(root, str) or not isinstance(block.get(root), dict):
+            raise _err(path, f"{base}.root", f"'{root}' is not a top-level mapping key of '{rel}'")
+        root_keys = block[root]
+        for key in ("generated", "fields"):
+            names = _name_list(path, f"{base}.{key}", spec[key])
+            unknown = [n for n in names if n not in root_keys]
+            if unknown:
+                raise _err(path, f"{base}.{key}", f"not a key of {root}: {', '.join(unknown)}")
+
+        groups = spec["groups"]
+        if not isinstance(groups, dict):
+            raise _err(path, f"{base}.groups", "must be a mapping of group to list of keys")
+        for group, subkeys in groups.items():
+            if group not in block or group == root:
+                raise _err(path, f"{base}.groups", f"'{group}' is not a top-level key of '{rel}'")
+            names = _name_list(path, f"{base}.groups.{group}", subkeys)
+            value = block[group]
+            unknown = [n for n in names if not isinstance(value, dict) or n not in value]
+            if unknown:
+                raise _err(path, f"{base}.groups.{group}",
+                           f"not a key of {group}: {', '.join(unknown)}")
+
+        folder = spec["folder"]
+        if folder not in folders:
+            raise _err(path, f"{base}.folder", f"'{folder}' is not in workspace_folders")
+        prefix = spec["prefix"]
+        if not isinstance(prefix, str) or not _PREFIX.match(prefix):
+            raise _err(path, f"{base}.prefix", "must match ^[a-z]+$")
+
+        approval = spec["approval_status"]
+        if not isinstance(approval, dict) or set(approval) != {"from", "to"}:
+            raise _err(path, f"{base}.approval_status", "must be a mapping with from and to")
+        for end in ("from", "to"):
+            if approval[end] is not None and not isinstance(approval[end], str):
+                raise _err(path, f"{base}.approval_status.{end}", "must be a string or null")
+
+        specs[str(kind)] = DocumentSpec(
+            kind=str(kind), template=template, root=root, folder=folder, prefix=prefix,
+            generated=list(spec["generated"]), fields=list(spec["fields"]),
+            groups={str(g): list(v) for g, v in groups.items()},
+            approval_from=approval["from"], approval_to=approval["to"])
+    return specs
 
 
 def load_manifest(path: str) -> Manifest:
@@ -232,6 +371,8 @@ def load_manifest(path: str) -> Manifest:
         if p.get("detect") not in p["stages"]:
             raise _err(path, f"{where}.detect", "must name a stage on the path")
 
+    documents = _load_documents(path, data, folders)  # change-b82c3087
+
     return Manifest(path=path, name=str(model["name"]), version=str(model["version"]),
                     workspace_folders=folders, writable_paths=writable, run_types=run_types,
-                    gates=gates, stages=stages, paths=paths)
+                    gates=gates, stages=stages, paths=paths, documents=documents)

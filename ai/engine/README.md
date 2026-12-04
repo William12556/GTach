@@ -64,17 +64,13 @@ engine/
 │   └── loop-review.yaml # Standard reviewer role system prompt
 └── src/
     ├── orchestrator.py     # Main loop and CLI entry point (--mode worker|reviewer|loop|reset); sole context-window resolver
-    ├── providers.py        # Provider interface: oMLX / OpenAI-compatible, Anthropic; role bindings
-    ├── manifest.py         # Governance model manifest loader (run types, gates, stages, paths)
     ├── gates.py            # Syntax gate and command gates
-    ├── scope.py            # Write-tool classification and worker write scope
-    ├── stages.py           # Work-item stage derivation from documents and committed approvals
     ├── approve.py          # Operator command: record and commit an approval
-    ├── mcp_client.py       # MCP stdio connection and tool dispatch
-    ├── parser.py           # Mistral [TOOL_CALLS] plain-text parser
     ├── linter.py            # Layer 1 governance linter: static validation of workspace documents (naming, structure, YAML fields, UUID coupling, internal links)
     └── protocol_checker.py  # Layer 2 protocol checker: multi-document workflow invariant validation (UUID chain integrity, bidirectional coupling, one-to-one constraints, status consistency, lifecycle placement, prompt self-containment)
 ```
+
+The engine also uses the shared modules in `ai/core/src/` (`ai/core/README.md`): `providers.py` (provider interface: oMLX / OpenAI-compatible, Anthropic; role bindings), `manifest.py` (governance model manifest loader), `scope.py` (write-tool classification and worker write scope), `stages.py` (work-item stage derivation from documents and committed approvals), `mcp_client.py` (MCP stdio connection and tool dispatch) and `parser.py` (Mistral `[TOOL_CALLS]` plain-text parser). `orchestrator.py` and `approve.py` add `ai/core/src/` to the import path; the requirements of these modules are in `ai/core/requirements.txt`, which `requirements.txt` includes.
 
 [Return to Table of Contents](#table-of-contents)
 
@@ -245,6 +241,7 @@ The tests use stub model and MCP clients; no oMLX endpoint is required.
 | 2.12 | 2026-10-01 | §2.0 heading: Worker/Reviewer Profiles (audit-14e05e35 M-03, change-82dbf16a) |
 | 2.13 | 2026-10-14 | §1.0, §2.0, §4.0: per-role providers (oMLX, Mistral API, Anthropic API) replace the oMLX-only wording; API key sources (change-53c6f252, change-7d953510) |
 | 2.14 | 2026-11-06 | §6.0: context-window order, per-model entry before the live query (change-86c958dd) |
+| 2.15 | 2026-12-03 | §3.0 structure: six shared modules moved to `ai/core/src/` (change-3ea20c48) |
 
 ---
 

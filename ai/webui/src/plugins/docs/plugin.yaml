@@ -1,0 +1,6 @@
+# Documents (design-7d400678 §5.2, §10.1; requirements FR-05-02; change-b82c3087, plugin id docs per prompt-b82c3087 amendment 2)
+id: docs
+label: Documents
+order: 30
+screen: screen.js
+routes: routes.py

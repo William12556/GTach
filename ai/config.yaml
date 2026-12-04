@@ -63,3 +63,6 @@ context:
   model_context_windows:
     mistral-medium-2604: 262144   # no live context query exists for API models
 
+webui:
+  planner: { provider: omlx, model: "Magistral-Small-2509-MLX-8bit" }
+  

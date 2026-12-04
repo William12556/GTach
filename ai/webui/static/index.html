@@ -1,0 +1,29 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="aigo-token" content="__AIGO_TOKEN__">
+<title>AI-G&amp;O</title>
+<!-- AI-G&O web GUI shell (design-7d400678 §3.1, FR-01; change-12dc7ae4).
+     No inline script or style: the Content-Security-Policy forbids them.
+     Copyright (c) 2026 William Watson. MIT License. -->
+<link rel="stylesheet" href="/static/app.css">
+<script type="module" src="/static/app.js"></script>
+</head>
+<body>
+<header>
+  <span class="brand">AI-G&amp;O</span><span class="muted">·</span><span id="model"></span><span class="muted">·</span><span>project <strong id="project"></strong></span>
+  <span class="hdrR">
+    <span class="muted small" id="address"></span>
+    <span class="seg sm" id="layoutSeg" role="group" aria-label="Layout"><button type="button" data-layout="stack">Over/under</button><button type="button" data-layout="side">Side by side</button></span>
+  </span>
+</header>
+<nav id="nav" aria-label="Screens"></nav>
+<main id="main"></main>
+<aside id="chat" aria-label="Chat">
+  <div id="split" title="Drag to resize"></div>
+  <div class="chead"><h2>Chat</h2><button type="button" class="b sm" id="chatToggle"></button></div>
+</aside>
+</body>
+</html>

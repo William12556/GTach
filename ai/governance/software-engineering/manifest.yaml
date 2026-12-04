@@ -4,7 +4,7 @@
 
 model:
   name: software-engineering
-  version: "12.14"   # tracks governance.md
+  version: "12.16"   # tracks governance.md
 
 # Created under ai/workspace/ by bootstrap.sh and propagate.sh when absent.
 # Existing folders are never changed.
@@ -79,3 +79,125 @@ paths:
   full:           { detect: issue,  stages: [issue, change, prompt, implement, accept] }
   change_sourced: { detect: change, stages: [change, prompt, implement, accept] }
   design_sourced: { detect: prompt, stages: [prompt, implement, accept] }
+
+# Template metadata per document kind (design-7d400678 §10.1, rule of §14.0
+# amendment v1.4; change-b82c3087). groups: each top-level key of the
+# template's YAML block other than the root, version_history and metadata,
+# with its sub-keys ([] when not a mapping). generated: those of id, date,
+# iteration, coupled_docs in the root; fields: the root's other keys.
+# Allowed field values are read from the template's schema section.
+documents:
+  issue:
+    template: templates/T06-issue.md
+    root: issue_info
+    folder: issues
+    prefix: issue
+    generated: [id, date, iteration, coupled_docs]
+    fields: [title, reporter, status, severity, type]
+    groups:
+      source: [origin, test_ref, description]
+      affected_scope: [components, designs, version]
+      reproduction: [prerequisites, steps, frequency, reproducibility_conditions, preconditions, test_data, error_output]
+      behavior: [expected, actual, impact, workaround]
+      environment: [python_version, os, dependencies, domain]
+      analysis: [root_cause, technical_notes, related_issues]
+      resolution: [assigned_to, target_date, approach, change_ref, resolved_date, resolved_by, fix_description]
+      verification: [verified_date, verified_by, test_results, closure_notes]
+      prevention: [preventive_measures, process_improvements]
+      verification_enhanced: [verification_steps, verification_results]
+      traceability: [design_refs, change_refs, test_refs]
+      notes: []
+      loop_context: [was_loop_execution, blocked_at_iteration, failure_mode, last_review_feedback]
+    approval_status: {from: null, to: null}
+  change:
+    template: templates/T07-change.md
+    root: change_info
+    folder: change
+    prefix: change
+    generated: [id, date, iteration, coupled_docs]
+    fields: [title, author, status, priority]
+    groups:
+      source: [type, reference, description]
+      scope: [summary, affected_components, affected_designs, out_of_scope]
+      rational: [problem_statement, proposed_solution, alternatives_considered, benefits, risks]
+      technical_details: [current_behavior, proposed_behavior, implementation_approach, code_changes, data_changes, interface_changes]
+      dependencies: [internal, external, required_changes]
+      testing_requirements: [test_approach, test_cases, regression_scope, validation_criteria]
+      implementation: [effort_estimate, implementation_steps, rollback_procedure, deployment_notes]
+      verification: [implemented_date, implemented_by, verification_date, verified_by, test_results, issues_found]
+      traceability: [design_updates, related_changes, related_issues]
+      notes: []
+    approval_status: {from: proposed, to: approved}   # FR-07-02
+  prompt:
+    template: templates/T03-prompt.md
+    root: prompt_info
+    folder: prompt
+    prefix: prompt
+    generated: [id, date, iteration, coupled_docs]
+    fields: [task_type, source_ref, target_profile]
+    groups:
+      context: [purpose, integration, knowledge_references, constraints]
+      specification: [description, requirements, performance]
+      design: [architecture, components, dependencies]
+      data_schema: [entities]
+      error_handling: [strategy, exceptions, logging]
+      testing: [unit_tests, edge_cases, validation]
+      deliverable: [format_requirements, files]
+      success_criteria: []
+      element_registry: [source, entries]
+      tactical_brief: []
+      notes: []
+    approval_status: {from: null, to: null}
+  test:
+    template: templates/T04-test.md
+    root: test_info
+    folder: test
+    prefix: test
+    generated: [id, date, iteration, coupled_docs]
+    fields: [title, author, status, type, priority]
+    groups:
+      source: [test_target, design_refs, change_refs, requirement_refs]
+      scope: [description, test_objectives, in_scope, out_scope, dependencies]
+      test_environment: [python_version, os, libraries, test_framework, test_data_location]
+      test_cases: []
+      coverage: [requirements_covered, code_coverage, untested_areas]
+      test_execution_summary: [total_cases, passed, failed, blocked, skipped, pass_rate, execution_time, test_cycle]
+      defect_summary: [total_defects, critical, high, medium, low, issues]
+      verification: [verified_date, verified_by, verification_notes, sign_off]
+      traceability: [requirements, designs, changes]
+      notes: []
+    approval_status: {from: null, to: null}
+  result:
+    template: templates/T05-result.md
+    root: result_info
+    folder: test/result
+    prefix: result
+    generated: [id, date, iteration, coupled_docs]
+    fields: [title, executor, status]
+    groups:
+      execution: [timestamp, environment, duration]
+      summary: [total_cases, passed, failed, blocked, skipped, pass_rate]
+      failures: []
+      passed_cases: []
+      coverage: [code_coverage, requirements_validated]
+      issues_created: []
+      recommendations: []
+      notes: []
+      loop_execution: [enabled, iterations_completed, final_state, token_consumption, duration_seconds, worker_model, reviewer_model, exit_reason]
+    approval_status: {from: null, to: null}
+  audit:
+    template: templates/T08-audit.md
+    root: audit_info
+    folder: audit
+    prefix: audit
+    generated: [id, date]
+    fields: [title, mode, class, status, auditor]
+    groups:
+      scope: [target, criteria, exclusions]
+      findings: [critical, high, medium, low, info]
+      observations: []
+      metrics: [items_audited, findings_total, findings_by_severity]
+      recommendations: []
+      traceability: [design_refs, issue_refs, related_audits]
+      notes: []
+    approval_status: {from: null, to: null}
