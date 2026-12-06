@@ -13,6 +13,7 @@ Routes:
     GET /plugins/<id>/<file>    .js and .css files of a plugin folder
     GET /api/shell              project, governance model, address, screens
     GET /api/events             Server-Sent Events (events.py)
+    /api/chat/...               planner chat (change-e534ddb0; chat/, _add_chat_routes)
     /api/<id>/...               plugin routes (plugins.py)
 
 Every request passes the security middleware (security.py, design §6.0).
@@ -23,6 +24,7 @@ Start: ai/webui/start [--no-browser]
 from __future__ import annotations
 
 import argparse
+import asyncio
 import html
 import os
 import secrets
@@ -58,6 +60,8 @@ if web is not None:
     import events  # noqa: E402
     import plugins as plugin_loader  # noqa: E402
     import security  # noqa: E402
+    from chat.profiles import default_profile  # noqa: E402  change-e534ddb0
+    from chat.runner import ChatService, RequestError  # noqa: E402  change-e534ddb0
 
 HOST = "127.0.0.1"  # CON-04, design §6.0: never 0.0.0.0
 DEFAULT_PORT = 8731
@@ -75,6 +79,7 @@ CONTENT_TYPES = {
 if web is not None:
     HUB_KEY = web.AppKey("hub", events.EventHub)
     PLUGINS_KEY = web.AppKey("plugins", list)
+    CHAT_KEY = web.AppKey("chat", ChatService)  # change-e534ddb0
 
 
 class StartError(Exception):
@@ -211,6 +216,8 @@ def create_app(project_root: Path, token: str, port: int, *,
     app.router.add_get("/api/shell", shell)
     app.router.add_get("/api/events", hub.handle)
 
+    _add_chat_routes(app, ChatService(root, hub.publish, hub))  # change-e534ddb0
+
     ctx = plugin_loader.PluginContext(root, hub.publish, hub)  # change-1577d969: hub for FR-05
     for plugin in loaded:
         if plugin.register is None:
@@ -223,6 +230,123 @@ def create_app(project_root: Path, token: str, port: int, *,
                 f"plugin {plugin.folder}: routes: register failed: {type(e).__name__}: {e}") from e
         app.add_subapp(f"/api/{plugin.id}/", sub)
     return app
+
+
+# --- planner chat (change-e534ddb0; design §5.2, §8.0) ---
+
+def _error(message: str, status: int, field: str | None = None) -> "web.Response":
+    """design §5.1: {error, field?} with a 4xx or 5xx status."""
+    body = {"error": message}
+    if field:
+        body["field"] = field
+    return web.json_response(body, status=status)
+
+
+def _add_chat_routes(app: "web.Application", chat: "ChatService") -> None:
+    """
+    The chat is part of the shell, not a screen plugin (change-e534ddb0, FR-09):
+
+        GET  /api/chat/sessions[?q=]             entries, newest first
+        POST /api/chat/sessions                  {kind: item, uuid} or {kind: new}
+        GET  /api/chat/sessions/{id}             session, events, warnings, status, reply
+        POST /api/chat/sessions/{id}/messages    {content, model?, profile?} -> 202 {reply}
+        GET  /api/chat/models                    providers and their models, planner, notice
+        GET  /api/chat/profiles                  profiles, default, error
+        GET  /api/chat/context?session=&model=   {estimate, window}
+
+    Services run in threads or as tasks, so the poller is not blocked; the
+    route handlers read the service from app[CHAT_KEY].
+    """
+    app[CHAT_KEY] = chat
+
+    async def cleanup(_app: "web.Application") -> None:
+        await _app[CHAT_KEY].close()
+
+    app.on_cleanup.append(cleanup)
+
+    def service(request: web.Request) -> "ChatService":
+        return request.app[CHAT_KEY]
+
+    async def guarded(fn):
+        try:
+            return await fn()
+        except RequestError as e:
+            return _error(e.message, e.status, e.field)
+        except ManifestError as e:
+            return _error(str(e), 500)
+
+    async def json_body(request: web.Request) -> dict:
+        try:
+            body = await request.json()
+        except (ValueError, UnicodeDecodeError):
+            raise RequestError(400, "the request body must be a JSON object") from None
+        if not isinstance(body, dict):
+            raise RequestError(400, "the request body must be a JSON object")
+        return body
+
+    async def list_sessions(request: web.Request) -> web.Response:
+        async def go():
+            entries = await asyncio.to_thread(service(request).list_sessions, request.query.get("q"))
+            return web.json_response({"sessions": entries})
+        return await guarded(go)
+
+    async def create_session(request: web.Request) -> web.Response:
+        async def go():
+            body = await json_body(request)
+            chat_ = service(request)
+            if body.get("kind") == "item":
+                entry, created = await asyncio.to_thread(chat_.open_item, body.get("uuid"))
+            elif body.get("kind") == "new":
+                entry, created = await asyncio.to_thread(chat_.open_new)
+            else:
+                raise RequestError(400, "kind: must be 'item' or 'new'", "kind")
+            return web.json_response({"session": entry, "created": created},
+                                     status=201 if created else 200)
+        return await guarded(go)
+
+    async def one_session(request: web.Request) -> web.Response:
+        async def go():
+            session_id = request.match_info["id"]
+            view = await asyncio.to_thread(service(request).view, session_id)
+            if view is None:
+                raise RequestError(404, f"session {session_id}: not found")
+            return web.json_response(view)
+        return await guarded(go)
+
+    async def post_message(request: web.Request) -> web.Response:
+        async def go():
+            body = await json_body(request)
+            reply = await service(request).start(request.match_info["id"], body.get("content"),
+                                                 body.get("model"), body.get("profile"))
+            return web.json_response({"reply": reply}, status=202)
+        return await guarded(go)
+
+    async def models(request: web.Request) -> web.Response:
+        async def go():
+            return web.json_response(await service(request).models())
+        return await guarded(go)
+
+    async def profiles_(request: web.Request) -> web.Response:
+        async def go():
+            available, error = await asyncio.to_thread(service(request).profiles)
+            return web.json_response({"profiles": [p.as_dict() for p in available],
+                                      "default": default_profile(available).name, "error": error})
+        return await guarded(go)
+
+    async def context_use(request: web.Request) -> web.Response:
+        async def go():
+            session_id = request.query.get("session", "")
+            return web.json_response(await service(request).context_use(
+                session_id, request.query.get("model") or None))
+        return await guarded(go)
+
+    app.router.add_get("/api/chat/sessions", list_sessions)
+    app.router.add_post("/api/chat/sessions", create_session)
+    app.router.add_get("/api/chat/sessions/{id}", one_session)
+    app.router.add_post("/api/chat/sessions/{id}/messages", post_message)
+    app.router.add_get("/api/chat/models", models)
+    app.router.add_get("/api/chat/profiles", profiles_)
+    app.router.add_get("/api/chat/context", context_use)
 
 
 # --- main (FR-02, FR-03, FR-08) ---

@@ -13,6 +13,10 @@ not branch on provider (NFR-03).
 build_role_bindings() resolves the worker and reviewer roles from the
 'roles:' and 'providers:' blocks of ai/config.yaml, or from the legacy
 'omlx:' block when 'roles:' is absent (FR-04-08).
+
+change-e534ddb0 (design-7d400678 §8.1): OpenAICompatProvider.stream() yields
+StreamEvent objects for the web GUI's planner chat; complete() is unchanged
+and remains the engine's only call. AnthropicProvider.stream() raises.
 """
 
 from __future__ import annotations
@@ -31,7 +35,7 @@ import time
 import urllib.parse
 import urllib.request
 from dataclasses import dataclass, field
-from typing import Any, Callable
+from typing import Any, AsyncIterator, Callable
 
 from parser import parse_tool_calls
 
@@ -81,6 +85,47 @@ class Completion:
     finish_reason: str = "stop"            # stop, tool_calls, length
     usage: dict | None = None
     reasoning_content: str | None = None   # read by orchestrator.extract_reasoning
+
+
+# change-e534ddb0: the sampling keys stream() passes to the request; others are ignored.
+SAMPLING_KEYS = ("temperature", "top_p", "presence_penalty", "frequency_penalty", "max_tokens")
+STREAM_KINDS = ("text", "reasoning", "tool_call", "done")
+
+
+@dataclass
+class StreamEvent:
+    """
+    One event of a streamed completion (change-e534ddb0).
+
+    kind 'text' and 'reasoning' carry a delta in text; 'tool_call' carries one
+    completed ToolCall; 'done' ends the stream with finish_reason, usage
+    ({input_tokens, output_tokens}, as Completion.usage) and stats
+    ({prompt_tokens, completion_tokens, duration_s, tokens_per_s}).
+    """
+    kind: str
+    text: str = ""
+    tool_call: ToolCall | None = None
+    finish_reason: str | None = None
+    usage: dict | None = None
+    stats: dict | None = None
+
+
+def stream_stats(usage: dict | None, duration_s: float, generation_s: float | None) -> dict:
+    """
+    Statistics of one streamed reply (change-e534ddb0).
+
+    tokens_per_s divides the completion tokens by the time from the first
+    delta to the end of the stream (generation speed), or by the whole
+    duration when no delta arrived; None without a completion token count.
+    """
+    prompt_tokens = (usage or {}).get("input_tokens")
+    completion_tokens = (usage or {}).get("output_tokens")
+    span = generation_s if generation_s and generation_s > 0 else duration_s
+    tps = None
+    if isinstance(completion_tokens, int) and span > 0:
+        tps = round(completion_tokens / span, 2)
+    return {"prompt_tokens": prompt_tokens, "completion_tokens": completion_tokens,
+            "duration_s": round(duration_s, 3), "tokens_per_s": tps}
 
 
 def new_tool_call_id() -> str:
@@ -162,6 +207,92 @@ class OpenAICompatProvider:
             kwargs["max_tokens"] = max_tokens
         response = await self.client.chat.completions.create(**kwargs)
         return self.normalise(response)
+
+    async def stream(self, model: str, messages: list[dict], tools: list[dict] | None,
+                     sampling: dict | None = None,
+                     max_tokens: int | None = None) -> AsyncIterator[StreamEvent]:
+        """
+        Streamed completion for the web GUI's planner chat (change-e534ddb0).
+
+        Requests stream=True with stream_options include_usage. Yields 'text'
+        and 'reasoning' (delta.reasoning_content) deltas as they arrive, then
+        one 'tool_call' event per tool call, its arguments assembled across
+        deltas by index and its id kept or generated as complete() does, then
+        one 'done' event. Only the SAMPLING_KEYS of sampling are sent; an
+        explicit max_tokens overrides sampling's. Any error raises
+        ProviderError with the text passed through redact(), unchained.
+        """
+        kwargs: dict[str, Any] = {"model": model, "messages": messages, "stream": True,
+                                  "stream_options": {"include_usage": True}}
+        if tools:
+            kwargs["tools"] = tools
+        for key in SAMPLING_KEYS:
+            value = (sampling or {}).get(key)
+            if value is not None:
+                kwargs[key] = value
+        if max_tokens is not None:
+            kwargs["max_tokens"] = max_tokens
+        started = time.monotonic()
+        first_delta: float | None = None
+        calls: dict[int, dict[str, str]] = {}   # index -> {id, name, arguments}
+        finish: str | None = None
+        usage_dict: dict | None = None
+        error: str | None = None
+        try:
+            response = await self.client.chat.completions.create(**kwargs)
+            async for chunk in response:
+                usage = getattr(chunk, "usage", None)
+                if usage is not None:
+                    usage_dict = {"input_tokens": getattr(usage, "prompt_tokens", None),
+                                  "output_tokens": getattr(usage, "completion_tokens", None)}
+                for choice in getattr(chunk, "choices", None) or []:
+                    if getattr(choice, "finish_reason", None):
+                        finish = choice.finish_reason
+                    delta = getattr(choice, "delta", None)
+                    if delta is None:
+                        continue
+                    reasoning = getattr(delta, "reasoning_content", None)
+                    if reasoning:
+                        first_delta = first_delta or time.monotonic()
+                        yield StreamEvent(kind="reasoning", text=reasoning)
+                    content = getattr(delta, "content", None)
+                    if content:
+                        first_delta = first_delta or time.monotonic()
+                        yield StreamEvent(kind="text", text=content)
+                    for tc in getattr(delta, "tool_calls", None) or []:
+                        first_delta = first_delta or time.monotonic()
+                        index = getattr(tc, "index", None)
+                        if index is None:
+                            index = len(calls)
+                        entry = calls.setdefault(index, {"id": "", "name": "", "arguments": ""})
+                        if getattr(tc, "id", None):
+                            entry["id"] = tc.id
+                        fn = getattr(tc, "function", None)
+                        if fn is not None:
+                            if getattr(fn, "name", None):
+                                entry["name"] += fn.name
+                            if getattr(fn, "arguments", None):
+                                entry["arguments"] += fn.arguments
+        except Exception as e:  # noqa: BLE001 - every provider failure becomes ProviderError
+            # change-e534ddb0 (NFR-02): redacted and not chained, so the key cannot leak
+            error = self.redact(f"{type(e).__name__}: {e}")
+        if error is not None:
+            raise ProviderError(error)
+        for index in sorted(calls):
+            entry = calls[index]
+            try:
+                arguments = json.loads(entry["arguments"] or "{}")
+            except (json.JSONDecodeError, TypeError):
+                arguments = {}
+            if not isinstance(arguments, dict):
+                arguments = {}
+            yield StreamEvent(kind="tool_call", tool_call=ToolCall(
+                id=entry["id"] or new_tool_call_id(), name=entry["name"], arguments=arguments))
+        ended = time.monotonic()
+        finish = finish or ("tool_calls" if calls else "stop")
+        yield StreamEvent(kind="done", finish_reason=finish, usage=usage_dict,
+                          stats=stream_stats(usage_dict, ended - started,
+                                             ended - first_delta if first_delta else None))
 
     @staticmethod
     def normalise(response: Any) -> Completion:
@@ -380,6 +511,12 @@ class AnthropicProvider:
             kwargs["tools"] = to_anthropic_tools(tools, self.strict_tools)
         response = await self.client.messages.create(**kwargs)
         return from_anthropic_response(response)
+
+    def stream(self, model: str, messages: list[dict], tools: list[dict] | None,
+               sampling: dict | None = None,
+               max_tokens: int | None = None) -> AsyncIterator[StreamEvent]:
+        """Not supported in work item 2b1 (change-e534ddb0; FR-03-02): raises ProviderError."""
+        raise ProviderError("streaming is not supported for kind anthropic")
 
     async def await_ready(self, model: str, timeout: float = 60.0, interval: float = 2.0,
                           echo: Callable[[str], None] = lambda s: None) -> None:

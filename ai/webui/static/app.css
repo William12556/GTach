@@ -95,3 +95,39 @@ main:has(> .fill){padding-bottom:18px;overflow:hidden}
 .doctext{font-family:var(--mono);font-size:12.5px;white-space:pre-wrap;overflow-wrap:anywhere;margin:6px 0 0}
 td .doctext{margin:0}
 details>summary{cursor:pointer}
+/* Chat region (change-e534ddb0, FR-10; appearance of dev/mockups/webui-prototype.html):
+   session list beside the conversation, messages, composer */
+.cbody{flex:1 1 auto;display:flex;min-height:0;min-width:0}
+aside.collapsed .cbody{display:none}
+aside.lists:not(.collapsed){width:540px}
+@media(max-width:900px){aside.lists:not(.collapsed){width:420px}}
+body.stack aside.lists:not(.collapsed){width:auto}
+.cses{display:flex;flex-direction:column;gap:6px;padding:8px 10px;width:180px;flex:none;overflow:auto;border-right:1px solid var(--border)}
+.cses[hidden]{display:none}
+body.stack .cses{width:220px}
+.sess{display:flex;flex-direction:column;gap:2px}
+.sess button{font:inherit;font-size:12.5px;text-align:left;border:0;border-radius:5px;background:none;color:var(--fg);padding:4px 6px;cursor:pointer;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.sess button.on{background:var(--bg);color:var(--accent);font-weight:600}
+.sess .when{display:block;font-size:11px;color:var(--muted);font-weight:400}
+.cmain{display:flex;flex-direction:column;flex:1 1 auto;min-height:0;min-width:0}
+.cbar{display:flex;align-items:center;gap:8px;padding:6px 12px;border-bottom:1px solid var(--border);font-size:12.5px;flex-wrap:wrap}
+.cnotes:empty{display:none}.cnotes{padding:4px 12px}
+.msgs{flex:1 1 auto;overflow:auto;padding:10px 12px;min-height:0}
+.msg{margin:0 0 10px;padding:8px 10px;border-radius:8px;border:1px solid var(--border);background:var(--bg);overflow-wrap:anywhere}
+.msg.user{background:var(--accent);color:var(--accent-fg);border-color:var(--accent);margin-left:36px}
+.msg.user code{color:inherit}
+body.stack .msgs .msg{max-width:860px}
+.mtext p{margin:0 0 6px}.mtext p:last-child{margin-bottom:0}.mtext ul{margin:0 0 6px;padding-left:20px}
+pre.code{font-family:var(--mono);font-size:12px;background:var(--panel);color:var(--fg);border-radius:6px;padding:6px 8px;white-space:pre-wrap;overflow-wrap:anywhere;margin:4px 0}
+details.think,details.tool{font-size:12px;color:var(--muted);margin-bottom:6px}
+details.tool{font-family:var(--mono);border-left:2px solid var(--border);padding-left:6px}
+.thinktext{white-space:pre-wrap;margin-top:4px}
+.mstat{font-size:11px;color:var(--muted);margin-top:4px}
+.alert.notice{border-color:var(--warn)}
+.composer{border-top:1px solid var(--border);padding:8px 12px 10px;display:flex;flex-direction:column;gap:6px;flex:none}
+.composer textarea{font:inherit;color:var(--fg);background:var(--bg);border:1px solid var(--border);border-radius:6px;padding:6px 8px;resize:vertical;min-height:44px}
+.composer textarea:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
+.ctool{display:flex;gap:6px;align-items:center;flex-wrap:wrap}.ctool select{font-size:12.5px;padding:3px 6px;max-width:240px}
+.ring{font-size:11.5px;color:var(--muted);margin-left:auto}
+button.p{background:var(--accent);color:var(--accent-fg);border-color:var(--accent)}
+button.b:disabled{opacity:.5;cursor:default}

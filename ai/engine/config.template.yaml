@@ -127,7 +127,8 @@ context:
     "Magistral-Small-2509-MLX-8bit": 40960   # vendor-recommended effective window; overrides 131072 native max (accuracy degrades past 40k)
     "Magistral-Small-2509-MLX-6bit": 40960   # retained: 6-bit remains a valid reviewer selection
 
-# Web GUI, started with ai/webui/start (change-12dc7ae4, design-7d400678 §9.2).
+# Web GUI, started with ai/webui/start (change-12dc7ae4, design-7d400678 §9.2; planner: change-e534ddb0).
 # webui:
+#   planner: { provider: omlx, model: "<model>" }   # default planner model (design-7d400678 §9.2)
 #   port: 8731
 #   python: "~/.venvs/ael/bin/python"   # optional; else AIGO_PYTHON or python3

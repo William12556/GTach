@@ -4,9 +4,13 @@
   live updates. Screens are plugins: an ES module exporting render(api).
   change-1577d969 (FR-09): api.open(screenId, params) selects another screen
   and passes params to its render as api.params (undefined from the sidebar).
+  change-e534ddb0 (FR-10): the chat region is filled by chat.js; its event
+  callbacks stay registered whichever screen is active.
   No external library, no inline script or style (Content-Security-Policy).
   Copyright (c) 2026 William Watson. MIT License.
 */
+
+import { initChat } from '/static/chat.js';  // change-e534ddb0
 
 const $ = id => document.getElementById(id);
 const TOKEN = document.querySelector('meta[name="aigo-token"]')?.content ?? '';
@@ -51,11 +55,12 @@ const post = (path, body) => request(path, {
 const source = new EventSource('/api/events');
 const listening = new Set();
 let handlers = new Map();   // event type -> Set(callback), active screen only
+const shellHandlers = new Map();  // change-e534ddb0: event type -> Set(callback), the chat region
 
 function dispatch(type, event) {
   let data = null;
   try { data = JSON.parse(event.data); } catch { data = event.data; }
-  for (const callback of handlers.get(type) || []) {
+  for (const callback of [...(handlers.get(type) || []), ...(shellHandlers.get(type) || [])]) {
     try { callback(data); } catch (err) { console.error(err); }
   }
 }
@@ -66,6 +71,12 @@ function listen(type) {
   source.addEventListener(type, event => dispatch(type, event));
 }
 listen('state');
+
+function onShell(type, callback) {  // change-e534ddb0
+  listen(type);
+  if (!shellHandlers.has(type)) shellHandlers.set(type, new Set());
+  shellHandlers.get(type).add(callback);
+}
 
 /* ---------- screens ---------- */
 let screens = [];
@@ -166,6 +177,7 @@ $('split').addEventListener('pointerdown', e => {
 /* ---------- start ---------- */
 async function start() {
   applyLayout();
+  initChat({ element: $('chatBody'), region: $('chat'), get, post, on: onShell });  // change-e534ddb0
   let shell;
   try {
     shell = await get('/api/shell');
