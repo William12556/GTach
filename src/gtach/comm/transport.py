@@ -380,16 +380,19 @@ class OBDTransport(ABC):
             bool: True if the connection was successful, False otherwise.
         """
         logger = logging.getLogger(self.__class__.__name__)
+        # 1. Mark the transport CONNECTING.
         with self._lock:
             self._state = TransportState.CONNECTING
 
         try:
+            # 2. Open a handle (subclass primitive); None means no device.
             handle = self._open()
             if handle is None:
                 with self._lock:
                     self._state = TransportState.DISCONNECTED
                 return False
 
+            # 3. Publish the handle, unless a disconnect() arrived meanwhile.
             # A disconnect() during a blocking _open() found no handle to
             # close; the handle is published only if none happened (A01).
             with self._lock:
@@ -415,6 +418,7 @@ class OBDTransport(ABC):
             logger.info("Connected to %s", self._describe())
             return True
         except self._IO_ERRORS as e:
+            # 4. Failure: classify the cause, count it, escalate to wedge.
             cause = self._classify_connect_error(e)
             # A refused or unreachable peer shows a working controller, so
             # it does not count towards the wedge diagnosis (issue-76ef5387).
@@ -454,6 +458,7 @@ class OBDTransport(ABC):
             else:
                 logger.error("Failed to connect to %s: %s", self._describe(), e)
 
+            # 5. Discard the handle and record the cause for the display.
             self._discard_handle()
             with self._lock:
                 self._state = TransportState.DISCONNECTED
@@ -518,6 +523,7 @@ class OBDTransport(ABC):
             Optional[str]: The response from the device, or None if the command failed.
         """
         logger = logging.getLogger(self.__class__.__name__)
+        # 1. Capture the handle; stop if not connected.
         # Captured once, before the receive loop, and used throughout.
         handle = self._acquire_handle()
         if handle is None:
@@ -525,10 +531,12 @@ class OBDTransport(ABC):
             return None
 
         try:
+            # 2. Encode the command (ASCII, CR-terminated).
             # Prepare the command
             encoded_cmd = (command.strip() + "\r").encode("ascii")
             logger.debug("TX: %r", encoded_cmd)
 
+            # 3. Discard stale input left by an earlier command.
             # Discard any late reply to an earlier command, so this
             # command reads only its own reply. Known limit: a reply that
             # arrives after this discard is read as this command's reply;
@@ -538,11 +546,13 @@ class OBDTransport(ABC):
             if stale:
                 logger.debug("Discarded %d stale bytes before %r", stale, command)
 
+            # 4. Bound the I/O and write the command.
             # Set timeout for response, before the write so the write
             # itself is bounded too.
             self._set_timeout(handle, timeout)
             self._write(handle, encoded_cmd)
 
+            # 5. Read until the '>' prompt or the deadline.
             # Read response until '>' prompt is received, within a
             # monotonic deadline.
             deadline = time.monotonic() + timeout + self._READ_DEADLINE_MARGIN_S
@@ -573,6 +583,7 @@ class OBDTransport(ABC):
                 if b">" in buf:
                     break
 
+            # 6. Trim at the prompt, decode, reset the timeout count.
             # The reply ends at the first prompt. Bytes after it belong
             # to no command and are dropped (issue-dc52c4e4).
             prompt = buf.find(b">")
@@ -594,6 +605,8 @@ class OBDTransport(ABC):
             with self._lock:
                 self._consecutive_timeouts = 0
             return response
+        # 7. Failure paths: a timeout counts towards a link drop; an
+        # I/O error on the live handle drops the link at once.
         except self._TIMEOUT_ERRORS:
             self._record_timeout(command, timeout)
             return None
@@ -716,10 +729,13 @@ class OBDTransport(ABC):
             except Exception as e:
                 logger.debug("Heartbeat callback failed: %s", e, exc_info=True)
 
+        # Loop until disconnect() sets _shutdown.
         while not self._shutdown.is_set():
             _beat()
+            # 1. Try to connect.
             if self.connect():
                 _beat()
+                # 2. Connected: supervise until the link drops.
                 # Supervise the established link. The 1.0 s poll bounds
                 # how long after a drop_link the loop notices, and it
                 # keeps the 'transport' heartbeat flowing while
@@ -731,6 +747,7 @@ class OBDTransport(ABC):
                     wait_for_event(self._shutdown, 1.0)
                 if self._shutdown.is_set():
                     return
+                # 3. Link lost: wait retry_delay, then retry.
                 # The link dropped. Fall through to the next outer
                 # iteration, which retries from connect() — but only
                 # after retry_delay. A link that drops immediately on
@@ -743,6 +760,7 @@ class OBDTransport(ABC):
                 )
                 wait_for_event(self._shutdown, retry_delay)
                 continue
+            # 4. Connect failed: wait retry_delay, then retry.
             _beat()
             logger.warning(
                 "Failed to connect, retrying in %.1f seconds...", retry_delay

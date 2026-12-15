@@ -138,23 +138,29 @@ class OBDProtocol:
             try:
                 self.thread_manager.update_heartbeat("obd_protocol")
 
+                # 1. Wait for the transport thread to connect.
                 if not self.transport.is_connected():
                     self._vehicle_silent_ts = None
                     time.sleep(0.1)
                     continue
 
+                # 2. Initialise the adapter; back off on failure.
                 if not self._initialize_protocol():
                     # Back off rather than retry at once (issue-907de6de).
                     self.thread_manager.update_heartbeat("obd_protocol")
                     wait_for_event(self.shutdown_event, self._INIT_RETRY_DELAY_S)
                     continue
 
+                # 3. Poll RPM while connected.
                 last_sample_ts = time.monotonic()
                 while (
                     self.transport.is_connected() and not self.shutdown_event.is_set()
                 ):
                     self.thread_manager.update_heartbeat("obd_protocol")
+                    # 3a. Request one sample (010C).
                     rpm_data = self._request_rpm()
+                    # 3b. No sample: after _RPM_SILENT_RECHECK_S without
+                    # one, re-check the vehicle with 0100.
                     if not rpm_data:
                         silent_s = time.monotonic() - last_sample_ts
                         if (
@@ -170,6 +176,7 @@ class OBDProtocol:
                             last_sample_ts = time.monotonic()
                             continue
                     else:
+                        # 3c. Sample: queue it for the display thread.
                         self._vehicle_silent_ts = None
                         last_sample_ts = time.monotonic()
                         try:
@@ -189,6 +196,8 @@ class OBDProtocol:
                         self.thread_manager.data_available.set()
                     time.sleep(self.poll_interval_s)
 
+                # 4. Link lost or stop requested: force a full
+                # initialisation next time.
                 self._adapter_initialised = False
                 self._vehicle_silent_ts = None
                 self.logger.debug("Transport disconnected — adapter init flag reset")
@@ -202,6 +211,8 @@ class OBDProtocol:
         """Initialize OBD protocol and configure ELM327"""
         try:
             self.thread_manager.update_heartbeat("obd_protocol")
+            # 1. Reset the adapter (ATZ), or only settle if setup has
+            # already reset it in this session.
             if not self._adapter_initialised:
                 # Full init — ATZ resets the adapter (slow on emulator)
                 self._send_command(b"ATZ", timeout=5.0)
@@ -227,6 +238,7 @@ class OBDProtocol:
                         return False
                     self.thread_manager.update_heartbeat("obd_protocol")
 
+            # 2. Configure: echo, line feeds and spaces off; auto protocol.
             # Config commands are fast and do not reset the adapter. They must
             # always run — ATE0 (echo off) is required for correct response parsing.
             self._send_command(b"ATE0")
@@ -235,6 +247,7 @@ class OBDProtocol:
             self._send_command(b"ATSP0")  # Auto protocol
             self.thread_manager.update_heartbeat("obd_protocol")
 
+            # 3. Ask the vehicle (0100); only a 4100 reply counts.
             response = self._send_command(b"0100", timeout=self._INIT_0100_TIMEOUT_S)
             if response is None and not self.transport.is_connected():
                 # A lost link is not a silent vehicle (issue-146491ba).
@@ -244,6 +257,7 @@ class OBDProtocol:
             if not self._classify_0100(response):
                 return False
 
+            # 4. Success: clear the silent-vehicle state.
             if self._vehicle_silent:
                 self.logger.info("Vehicle answered 0100 - initialisation complete")
             self._vehicle_silent = False

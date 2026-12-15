@@ -140,6 +140,7 @@ class BluetoothPairing:
             classified UNKNOWN. After cancel_discovery(), the devices found
             so far, with no further callback.
         """
+        # 1. Normalise the timeout.
         # The timeout is coerced to int; range() below requires one.
         if timeout is None:
             timeout = self.discovery_timeout
@@ -164,6 +165,7 @@ class BluetoothPairing:
             mode_desc = "all devices" if show_all_devices else "ELM327 devices"
             self.logger.info(f"Starting {mode_desc} discovery (timeout: {timeout}s)")
 
+            # 2. Split the scan into chunks, for progress reporting.
             # Start discovery in chunks to provide progress updates
             chunk_duration = self.DISCOVERY_CHUNK_S
             chunks = max(1, timeout // chunk_duration)
@@ -171,6 +173,7 @@ class BluetoothPairing:
             scan_duration = min(chunk_duration, max(1, timeout // chunks))
             chunk_wait = scan_duration * 2 + 5 + self.CHUNK_WAIT_MARGIN_S
 
+            # 3. For each chunk: report progress, scan, classify devices.
             for chunk in range(chunks):
                 if self._cancel_discovery.is_set():
                     self.logger.info("Discovery cancelled")
@@ -246,6 +249,7 @@ class BluetoothPairing:
                     self.logger.error(f"Unexpected discovery error: {e}", exc_info=True)
                     break
 
+                # 4. Stop early once a confirmed ELM327 is found.
                 # Early exit: stop scanning once a confirmed ELM327 adapter is
                 # found (targeted discovery only; full survey runs full timeout).
                 if not show_all_devices and any(
@@ -257,6 +261,8 @@ class BluetoothPairing:
                     )
                     break
 
+            # 5. Return at once on cancel; otherwise fall back to named
+            # UNKNOWN devices when no ELM327-like device was found.
             # After a cancel, no further callback (X01).
             if self._cancel_discovery.is_set():
                 return devices
@@ -433,6 +439,7 @@ class BluetoothPairing:
             if status_callback:
                 status_callback(PairingStatus.CONNECTING, "Connecting to device...")
 
+            # 1. Open an RFCOMM socket to the device on channel 1.
             # Create socket and attempt connection with configurable timeout
             sock = bluetooth.BluetoothSocket(bluetooth.RFCOMM)
             sock.settimeout(self.connection_timeout)
@@ -454,6 +461,7 @@ class BluetoothPairing:
                 if status_callback:
                     status_callback(PairingStatus.CONNECTING, "Testing connection...")
 
+                # 2. Verify the adapter answers ATZ, ATE0 and ATSP0.
                 # Test basic communication
                 if self._test_basic_communication(sock):
                     device.is_paired = True
